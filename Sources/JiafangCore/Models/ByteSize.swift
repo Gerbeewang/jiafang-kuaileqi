@@ -17,22 +17,32 @@ public enum SizeUnit: String, CaseIterable, Codable, Sendable, Identifiable {
 
 /// 目标大小语义：
 /// - `absolute`：输出文件精确到指定字节数；
-/// - `increase`：在每张图片各自原大小基础上增加指定字节数。
+/// - `increase`：在每张图片各自原大小基础上增加指定字节数；
+/// - `randomRange`：为每张图片在 `[lower, upper]` 区间内随机取一个最终大小（同样按字节精确达标）。
 public enum TargetKind: String, CaseIterable, Codable, Sendable {
     case absolute
     case increase
+    case randomRange
 }
 
 public struct TargetSpec: Equatable, Sendable {
     public let kind: TargetKind
     public let bytes: UInt64
+    /// 仅 `randomRange` 模式使用：随机区间上界（含）。下界为 `bytes`。
+    public let upperBytes: UInt64?
 
-    public init(kind: TargetKind, bytes: UInt64) {
+    public init(kind: TargetKind, bytes: UInt64, upperBytes: UInt64? = nil) {
         self.kind = kind
         self.bytes = bytes
+        self.upperBytes = upperBytes
     }
 
-    /// 针对某个原图大小计算输出目标字节数；溢出时返回 nil。
+    /// 区间随机模式：上下界（闭区间）。
+    public static func randomRange(lowerBytes: UInt64, upperBytes: UInt64) -> TargetSpec {
+        TargetSpec(kind: .randomRange, bytes: lowerBytes, upperBytes: upperBytes)
+    }
+
+    /// 针对某个原图大小计算输出目标字节数；溢出或区间无效时返回 nil。
     public func targetBytes(forOriginal originalBytes: UInt64) -> UInt64? {
         switch kind {
         case .absolute:
@@ -40,6 +50,38 @@ public struct TargetSpec: Equatable, Sendable {
         case .increase:
             let (sum, overflow) = originalBytes.addingReportingOverflow(bytes)
             return overflow ? nil : sum
+        case .randomRange:
+            guard let upperBytes, upperBytes >= bytes else { return nil }
+            return bytes
+        }
+    }
+
+    /// 在区间内随机取一个最终字节数（每调用一次取一次随机值；下界 < 上界时两端都可能取到）。
+    /// - Parameters:
+    ///   - generator: 随机源，测试可注入固定序列。
+    public func randomTargetBytes<G: RandomNumberGenerator>(using generator: inout G) -> UInt64? {
+        guard kind == .randomRange, let upperBytes, upperBytes >= bytes else { return nil }
+        if upperBytes == bytes { return bytes }
+        let span = upperBytes - bytes
+        return bytes + UInt64.random(in: 0...span, using: &generator)
+    }
+}
+
+/// 随机模式的校验结果。
+public enum RandomRangeValidation: Equatable, Sendable {
+    case valid
+    case invalidInput
+    case lowerNotPositive
+    case upperLessThanLower
+    case tooLarge(UInt64)
+
+    public var message: String? {
+        switch self {
+        case .valid: return nil
+        case .invalidInput: return "请输入有效的区间数字（大于 0 的数字）"
+        case .lowerNotPositive: return "区间下限必须大于 0"
+        case .upperLessThanLower: return "区间上限不能小于下限"
+        case .tooLarge(let maximum): return "区间超出上限（最大 \(ByteFormatter.human(maximum))）"
         }
     }
 }
@@ -48,6 +90,26 @@ public struct TargetSpec: Equatable, Sendable {
 public enum ByteSizeParser {
     /// 解析 `number + unit` 形式的输入；非法输入返回 nil。
     public static func parse(_ text: String, unit: SizeUnit) -> UInt64? {
+        guard let decimal = parseDecimal(text), decimal > 0 else { return nil }
+        var scaled = decimal * Decimal(unit.bytesPerUnit)
+        var rounded = Decimal()
+        NSDecimalRound(&rounded, &scaled, 0, .down)
+        guard rounded > 0 else { return nil }
+
+        let number = NSDecimalNumber(decimal: rounded)
+        guard number.compare(NSDecimalNumber(value: UInt64.max)) != .orderedDescending else {
+            return nil
+        }
+        return number.uint64Value
+    }
+
+    /// 解析成非负 Decimal（保留 0，供输入校验区分“请输入数字”和“必须大于 0”）。非法输入返回 nil。
+    public static func parseNonNegativeDecimal(_ text: String) -> Decimal? {
+        guard let decimal = parseDecimal(text), decimal >= 0 else { return nil }
+        return decimal
+    }
+
+    private static func parseDecimal(_ text: String) -> Decimal? {
         let normalized = text
             .applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? text
         let cleaned = normalized
@@ -74,18 +136,7 @@ public enum ByteSizeParser {
         guard let decimal = Decimal(string: cleaned, locale: posix), !decimal.isNaN else {
             return nil
         }
-        guard decimal > 0 else { return nil }
-
-        var scaled = decimal * Decimal(unit.bytesPerUnit)
-        var rounded = Decimal()
-        NSDecimalRound(&rounded, &scaled, 0, .down)
-        guard rounded > 0 else { return nil }
-
-        let number = NSDecimalNumber(decimal: rounded)
-        guard number.compare(NSDecimalNumber(value: UInt64.max)) != .orderedDescending else {
-            return nil
-        }
-        return number.uint64Value
+        return decimal
     }
 }
 

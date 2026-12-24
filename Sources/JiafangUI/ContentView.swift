@@ -335,46 +335,98 @@ public struct ContentView: View {
                     .font(.system(size: 14, weight: .semibold))
                 Spacer()
                 Picker("", selection: $model.targetMode) {
-                    Text("填充到指定大小").tag(TargetKind.absolute)
-                    Text("在原图基础上增加").tag(TargetKind.increase)
+                    Text("指定大小").tag(TargetKind.absolute)
+                    Text("原图增加").tag(TargetKind.increase)
+                    Text("区间随机").tag(TargetKind.randomRange)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 250)
+                .frame(width: 270)
                 .disabled(model.isExporting)
             }
 
-            HStack(spacing: 10) {
-                TextField("输入数字", text: $model.targetInput)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 20, weight: .medium, design: .rounded))
-                    .frame(width: 160)
-                    .disabled(model.isExporting)
-                    .onSubmit { model.export() }
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 6)
-                            .strokeBorder(model.targetInputIsValid ? Color.clear : Color.red.opacity(0.7), lineWidth: 1.5)
-                    )
+            if model.targetMode == .randomRange {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("下限")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        TextField("输入数字", text: $model.targetInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 18, weight: .medium, design: .rounded))
+                            .frame(width: 120)
+                            .disabled(model.isExporting)
+                            .onSubmit { model.export() }
+                    }
+                    Text("～")
+                        .font(.system(size: 16))
+                        .foregroundStyle(.secondary)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("上限")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                        TextField("输入数字", text: $model.targetUpperInput)
+                            .textFieldStyle(.roundedBorder)
+                            .font(.system(size: 18, weight: .medium, design: .rounded))
+                            .frame(width: 120)
+                            .disabled(model.isExporting)
+                            .onSubmit { model.export() }
+                    }
 
-                Picker("单位", selection: $model.targetUnit) {
-                    ForEach(SizeUnit.allCases) { unit in
-                        Text(unit.rawValue).tag(unit)
+                    Picker("单位", selection: $model.targetUnit) {
+                        ForEach(SizeUnit.allCases) { unit in
+                            Text(unit.rawValue).tag(unit)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .disabled(model.isExporting)
+
+                    if let text = model.targetBytesText {
+                        Text(text)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    } else {
+                        Text("请输入有效的区间（下限 ≤ 上限）")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .frame(width: 110)
-                .disabled(model.isExporting)
+            } else {
+                HStack(spacing: 10) {
+                    TextField("输入数字", text: $model.targetInput)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.system(size: 20, weight: .medium, design: .rounded))
+                        .frame(width: 160)
+                        .disabled(model.isExporting)
+                        .onSubmit { model.export() }
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(model.targetInputIsValid ? Color.clear : Color.red.opacity(0.7), lineWidth: 1.5)
+                        )
 
-                if let text = model.targetBytesText {
-                    Text(text)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                } else {
-                    Text("请输入大于 0 的数字")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.red)
+                    Picker("单位", selection: $model.targetUnit) {
+                        ForEach(SizeUnit.allCases) { unit in
+                            Text(unit.rawValue).tag(unit)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(width: 110)
+                    .disabled(model.isExporting)
+
+                    if let text = model.targetBytesText {
+                        Text(text)
+                            .font(.system(size: 12))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else {
+                        Text("请输入大于 0 的数字")
+                            .font(.system(size: 12))
+                            .foregroundStyle(.red)
+                    }
                 }
             }
 
@@ -409,15 +461,40 @@ public struct ContentView: View {
                     RoundedRectangle(cornerRadius: 8, style: .continuous)
                         .fill(Color.orange.opacity(0.10))
                 )
+            } else if model.targetMode == .randomRange,
+                      let upper = model.targetSpec?.upperBytes,
+                      let lower = model.targetSpec?.bytes {
+                HStack(spacing: 10) {
+                    resultMetric(title: "随机输出范围", value: "\(ByteFormatter.human(lower)) ～ \(ByteFormatter.human(upper))")
+                    Image(systemName: "dice.fill")
+                        .foregroundStyle(.purple)
+                    Text("每张图片在区间内随机取最终大小，体积精确达标；导出后会显示每张实际比例。")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                    Spacer()
+                }
+                .padding(12)
+                .background(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(Color.purple.opacity(0.07))
+                )
             } else if let bytes = model.targetBytes(for: item.info) {
                 HStack(spacing: 10) {
                     resultMetric(title: "原图大小", value: ByteFormatter.human(item.info.fileSize))
                     Image(systemName: "arrow.right")
                         .foregroundStyle(.secondary)
-                    resultMetric(title: "输出大小", value: ByteFormatter.human(bytes))
-                    Image(systemName: "plus.circle.fill")
-                        .foregroundStyle(.green)
-                    resultMetric(title: "追加填充", value: ByteFormatter.human(bytes - item.info.fileSize))
+                    if model.targetMode == .randomRange, let upper = model.targetSpec?.upperBytes {
+                        resultMetric(title: "输出大小（随机）", value: "\(ByteFormatter.human(bytes)) ～ \(ByteFormatter.human(upper))")
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(.green)
+                        resultMetric(title: "追加填充", value: "\(ByteFormatter.human(bytes - item.info.fileSize)) ～ \(ByteFormatter.human(upper - item.info.fileSize))")
+                    } else {
+                        resultMetric(title: "输出大小", value: ByteFormatter.human(bytes))
+                        Image(systemName: "plus.circle.fill")
+                            .foregroundStyle(.green)
+                        resultMetric(title: "追加填充", value: ByteFormatter.human(bytes - item.info.fileSize))
+                    }
                     Spacer()
                     VStack(alignment: .trailing, spacing: 3) {
                         Text("输出位置")
@@ -470,6 +547,17 @@ public struct ContentView: View {
         }
     }
 
+    private var batchModeSummary: String {
+        switch model.targetMode {
+        case .increase:
+            return "每张在原图基础上加 \(model.targetInput.isEmpty ? "-" : model.targetInput) \(model.targetUnit.rawValue)"
+        case .randomRange:
+            return "每张在 \(model.targetInput.isEmpty ? "-" : model.targetInput) ～ \(model.targetUpperInput.isEmpty ? "-" : model.targetUpperInput) \(model.targetUnit.rawValue) 之间随机"
+        case .absolute:
+            return "统一输出为 \(model.targetInput.isEmpty ? "-" : model.targetInput) \(model.targetUnit.rawValue)"
+        }
+    }
+
     private var batchOverview: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -477,7 +565,7 @@ public struct ContentView: View {
                     .font(.system(size: 13, weight: .semibold))
                 Spacer()
                 if model.items.count > 1 {
-                    Text(model.targetMode == .increase ? "每张在原图基础上加 \(model.targetInput.isEmpty ? "-" : model.targetInput) \(model.targetUnit.rawValue)" : "统一输出为 \(model.targetInput.isEmpty ? "-" : model.targetInput) \(model.targetUnit.rawValue)")
+                    Text(batchModeSummary)
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
@@ -502,6 +590,15 @@ public struct ContentView: View {
                             .truncationMode(.tail)
                             .frame(maxWidth: 300, alignment: .trailing)
                             .help(message)
+                    } else if model.targetMode == .randomRange, let picked = model.lastRandomTargets[item.info.url.standardizedFileURL] {
+                        Text("随机 → \(ByteFormatter.detailed(picked))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    } else if model.targetMode == .randomRange, let upper = model.targetSpec?.upperBytes, let lower = model.targetSpec?.bytes {
+                        Text("\(ByteFormatter.human(item.info.fileSize)) → 随机 \(ByteFormatter.human(lower))～\(ByteFormatter.human(upper))")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
                     } else if let bytes = model.targetBytes(for: item.info) {
                         Text("\(ByteFormatter.human(item.info.fileSize)) → \(ByteFormatter.human(bytes))")
                             .font(.system(size: 11, design: .monospaced))

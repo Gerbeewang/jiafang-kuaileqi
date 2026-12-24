@@ -14,14 +14,29 @@ public final class AppModel: ObservableObject {
 
     // MARK: - 目标大小设置
     @Published public var targetMode: TargetKind = .absolute {
-        didSet { persistMode() }
+        didSet {
+            persistMode()
+            if !isRestoringSettings { lastRandomTargets = [:] }
+        }
     }
     @Published public var targetInput: String = "5" {
-        didSet { persistTargetInput() }
+        didSet {
+            persistTargetInput()
+            if !isRestoringSettings { lastRandomTargets = [:] }
+        }
     }
     @Published public var targetUnit: SizeUnit = .mb {
         didSet { persistUnit() }
     }
+    /// 区间随机模式的上限输入（下限复用 targetInput）。
+    @Published public var targetUpperInput: String = "10" {
+        didSet {
+            persistTargetUpperInput()
+            if !isRestoringSettings { lastRandomTargets = [:] }
+        }
+    }
+    /// 每次成功导出时记录：原图 URL -> 实际随机到的目标字节数（界面展示与测试用）。
+    @Published public var lastRandomTargets: [URL: UInt64] = [:]
 
     // MARK: - 导出设置与状态
     @Published public var overwriteExisting = false
@@ -98,6 +113,9 @@ public final class AppModel: ObservableObject {
         if let input = services.loadSetting(forKey: "JiafangTargetInput"), !input.isEmpty {
             targetInput = input
         }
+        if let upper = services.loadSetting(forKey: "JiafangTargetUpperInput"), !upper.isEmpty {
+            targetUpperInput = upper
+        }
     }
 
     private func persistMode() {
@@ -108,6 +126,11 @@ public final class AppModel: ObservableObject {
     private func persistTargetInput() {
         guard !isRestoringSettings else { return }
         services.saveSetting(targetInput, forKey: "JiafangTargetInput")
+    }
+
+    private func persistTargetUpperInput() {
+        guard !isRestoringSettings else { return }
+        services.saveSetting(targetUpperInput, forKey: "JiafangTargetUpperInput")
     }
 
     private func persistUnit() {
@@ -123,10 +146,38 @@ public final class AppModel: ObservableObject {
 
     public var targetSpec: TargetSpec? {
         guard let bytes = ByteSizeParser.parse(targetInput, unit: targetUnit) else { return nil }
+        if targetMode == .randomRange {
+            guard let upper = ByteSizeParser.parse(targetUpperInput, unit: targetUnit), upper >= bytes else { return nil }
+            return .randomRange(lowerBytes: bytes, upperBytes: upper)
+        }
         return TargetSpec(kind: targetMode, bytes: bytes)
     }
 
     public var targetInputIsValid: Bool { targetSpec != nil }
+
+    /// 区间随机模式的输入校验（与具体图片无关的部分）。
+    public var randomRangeValidation: RandomRangeValidation {
+        guard let lowerDecimal = ByteSizeParser.parseNonNegativeDecimal(targetInput),
+              ByteSizeParser.parseNonNegativeDecimal(targetUpperInput) != nil else {
+            return .invalidInput
+        }
+        guard lowerDecimal > 0 else { return .lowerNotPositive }
+        guard let lower = ByteSizeParser.parse(targetInput, unit: targetUnit),
+              let upper = ByteSizeParser.parse(targetUpperInput, unit: targetUnit) else {
+            return .invalidInput
+        }
+        guard upper >= lower else { return .upperLessThanLower }
+        guard upper <= engine.limits.maximumTargetBytes else { return .tooLarge(engine.limits.maximumTargetBytes) }
+        return .valid
+    }
+
+    /// 区间说明文本，如「5.00 MB（5,242,880 字节）～ 10.00 MB（10,485,760 字节）」。
+    public var randomRangeText: String? {
+        guard targetMode == .randomRange,
+              let lower = ByteSizeParser.parse(targetInput, unit: targetUnit),
+              let upper = ByteSizeParser.parse(targetUpperInput, unit: targetUnit) else { return nil }
+        return "\(ByteFormatter.detailed(lower)) ～ \(ByteFormatter.detailed(upper))"
+    }
 
     public var targetBytesText: String? {
         guard let spec = targetSpec else { return nil }
@@ -135,6 +186,12 @@ public final class AppModel: ObservableObject {
                 return ByteFormatter.detailed(info.fileSize + spec.bytes)
             }
             return "每张 +\(ByteFormatter.detailed(spec.bytes))"
+        }
+        if spec.kind == .randomRange {
+            if let upper = spec.upperBytes {
+                return "每张随机 \(ByteFormatter.human(spec.bytes)) ～ \(ByteFormatter.human(upper))"
+            }
+            return nil
         }
         return ByteFormatter.detailed(spec.bytes)
     }
@@ -147,6 +204,24 @@ public final class AppModel: ObservableObject {
 
     /// 对某张图片的输入校验提示（无问题返回 nil）。
     public func validationMessage(for info: ImageInfo) -> String? {
+        if targetMode == .randomRange {
+            if let message = randomRangeValidation.message {
+                return message
+            }
+            guard let spec = targetSpec, let lower = spec.bytes as UInt64? else {
+                return "请输入有效的区间数字（大于 0 的数字）"
+            }
+            guard lower > info.fileSize else {
+                return "区间下限 \(ByteFormatter.human(lower)) 不大于原图 \(ByteFormatter.human(info.fileSize))，无法填充（不会截断或压缩原图）"
+            }
+            if info.format == .png {
+                let minimum = info.fileSize + 13
+                if lower < minimum {
+                    return "PNG 至少需要比原图大 13 字节（区间下限不小于 \(ByteFormatter.human(minimum))）"
+                }
+            }
+            return nil
+        }
         guard let spec = targetSpec, let bytes = spec.targetBytes(forOriginal: info.fileSize) else {
             return "请输入有效的目标大小（大于 0 的数字）"
         }
@@ -256,6 +331,7 @@ public final class AppModel: ObservableObject {
 
         var notes: [String] = []
         if !added.isEmpty {
+            lastRandomTargets = [:]
             notes.append(added.count == 1 ? "已添加 1 张图片" : "已添加 \(added.count) 张图片")
         }
         if directoriesAdded > 0 && !added.isEmpty {
@@ -296,6 +372,7 @@ public final class AppModel: ObservableObject {
             items[index].state = .pending
         }
         lastSummary = nil
+        lastRandomTargets = [:]
     }
 
     // MARK: - 导出
@@ -312,7 +389,19 @@ public final class AppModel: ObservableObject {
             return
         }
 
+        // 区间随机模式：导出前先为每张图片抽好最终字节数，保证界面预览与最终结果一致。
+        var pickedTargets: [URL: UInt64] = [:]
+        if spec.kind == .randomRange {
+            var generator = SystemRandomNumberGenerator()
+            for item in runnable {
+                if let picked = spec.randomTargetBytes(using: &generator) {
+                    pickedTargets[item.info.url.standardizedFileURL] = picked
+                }
+            }
+        }
+
         resetStatesForNewRun()
+        lastRandomTargets = pickedTargets
         isExporting = true
         exportProgress = 0
         currentExportName = ""
@@ -323,6 +412,7 @@ public final class AppModel: ObservableObject {
         let overwrite = overwriteExisting
         let relay = ExportProgressRelay(model: self)
         let runnableCount = runnable.count
+        let targets = pickedTargets
 
         exportTask = Task.detached(priority: .userInitiated) { [weak self] in
             var succeeded: [FillResult] = []
@@ -345,19 +435,31 @@ public final class AppModel: ObservableObject {
                     let itemID = item.id
                     let base = finishedCount
                     let total = runnableCount
-                    let result = try engine.fill(
-                        info: item.info,
-                        target: spec,
-                        outputURL: outputURL,
-                        overwriteExisting: overwrite,
-                        progress: { fraction in
-                            relay.report(
-                                itemID: itemID,
-                                overall: (Double(base) + fraction) / Double(total),
-                                itemFraction: fraction
-                            )
-                        }
-                    )
+                    let progressHandler: @Sendable (Double) -> Void = { fraction in
+                        relay.report(
+                            itemID: itemID,
+                            overall: (Double(base) + fraction) / Double(total),
+                            itemFraction: fraction
+                        )
+                    }
+                    let result: FillResult
+                    if let picked = targets[item.info.url.standardizedFileURL] {
+                        result = try engine.fillExact(
+                            info: item.info,
+                            targetBytes: picked,
+                            outputURL: outputURL,
+                            overwriteExisting: overwrite,
+                            progress: progressHandler
+                        )
+                    } else {
+                        result = try engine.fill(
+                            info: item.info,
+                            target: spec,
+                            outputURL: outputURL,
+                            overwriteExisting: overwrite,
+                            progress: progressHandler
+                        )
+                    }
                     await self?.markItem(item.id, state: .success(result))
                     succeeded.append(result)
                 } catch FillError.cancelled {

@@ -51,18 +51,121 @@ public struct FillEngine: Sendable {
 
     /// 执行填充。
     /// - Parameter overwriteExisting: 默认 false，目标已存在时报错；为 true 时在校验通过后原子替换。
+    /// - Parameter targetBytesOverride: 直接指定最终字节数（供区间随机模式在调用方先抽好随机值再写入时使用）。
+    /// - Parameter randomGenerator: 区间随机模式使用的随机源；默认系统随机源。
+    public func fill<G: RandomNumberGenerator>(
+        info: ImageInfo,
+        target: TargetSpec,
+        outputURL: URL,
+        overwriteExisting: Bool = false,
+        targetBytesOverride: UInt64? = nil,
+        using randomGenerator: inout G,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) throws -> FillResult {
+        let targetBytes: UInt64
+        if let targetBytesOverride {
+            targetBytes = targetBytesOverride
+        } else if target.kind == .randomRange {
+            guard let picked = target.randomTargetBytes(using: &randomGenerator) else {
+                throw FillError.targetNotPositive
+            }
+            targetBytes = picked
+        } else {
+            targetBytes = try resolveTargetBytes(for: info, target: target)
+        }
+        return try fillResolved(
+            info: info,
+            targetBytes: targetBytes,
+            outputURL: outputURL,
+            overwriteExisting: overwriteExisting,
+            progress: progress
+        )
+    }
+
+    /// 执行填充（非随机模式 / 已确定目标字节数）。
     public func fill(
         info: ImageInfo,
         target: TargetSpec,
         outputURL: URL,
         overwriteExisting: Bool = false,
+        dryRun: Bool = false,
         progress: (@Sendable (Double) -> Void)? = nil
     ) throws -> FillResult {
+        let targetBytes: UInt64
+        if target.kind == .randomRange {
+            // 没有提供随机源时使用系统随机源
+            var generator = SystemRandomNumberGenerator()
+            guard let picked = target.randomTargetBytes(using: &generator) else {
+                throw FillError.targetNotPositive
+            }
+            targetBytes = picked
+        } else {
+            targetBytes = try resolveTargetBytes(for: info, target: target)
+        }
+        return try fillResolved(
+            info: info,
+            targetBytes: targetBytes,
+            outputURL: outputURL,
+            overwriteExisting: overwriteExisting,
+            dryRun: dryRun,
+            progress: progress
+        )
+    }
+
+    /// 直接按已确定的最终字节数执行填充（区间随机模式先抽好随机值后使用）。
+    public func fillExact(
+        info: ImageInfo,
+        targetBytes: UInt64,
+        outputURL: URL,
+        overwriteExisting: Bool = false,
+        progress: (@Sendable (Double) -> Void)? = nil
+    ) throws -> FillResult {
+        try fillResolved(
+            info: info,
+            targetBytes: targetBytes,
+            outputURL: outputURL,
+            overwriteExisting: overwriteExisting,
+            progress: progress
+        )
+    }
+
+    private func fillResolved(
+        info: ImageInfo,
+        targetBytes: UInt64,
+        outputURL: URL,
+        overwriteExisting: Bool,
+        dryRun: Bool = false,
+        progress: (@Sendable (Double) -> Void)?
+    ) throws -> FillResult {
+        guard targetBytes > 0 else {
+            throw FillError.targetNotPositive
+        }
+        guard targetBytes <= limits.maximumTargetBytes else {
+            throw FillError.targetExceedsLimit(maximumBytes: limits.maximumTargetBytes)
+        }
+        guard targetBytes > info.fileSize else {
+            throw FillError.targetNotLarger(originalBytes: info.fileSize, targetBytes: targetBytes)
+        }
         let handler = try registry.handler(for: info.url)
-        let targetBytes = try resolveTargetBytes(for: info, target: target)
         let paddingCount = targetBytes - info.fileSize
         let plan = try handler.makeAppendPlan(for: info.url, paddingBytes: paddingCount)
         let stream = plan.padding
+
+        if dryRun {
+            return FillResult(
+                info: info,
+                outputURL: outputURL,
+                targetBytes: targetBytes,
+                paddingBytes: paddingCount,
+                verification: VerificationReport(
+                    originalPrefixPreserved: true,
+                    originalTailPreserved: true,
+                    targetSizeReached: true,
+                    paddingVerified: true,
+                    imageInfoPreserved: true
+                )
+            )
+        }
 
         let fileManager = FileManager.default
         let destinationExists = fileManager.fileExists(atPath: outputURL.path)

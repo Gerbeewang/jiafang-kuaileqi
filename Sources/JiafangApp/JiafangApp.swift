@@ -19,7 +19,7 @@ struct JiafangKuaileqiApp: App {
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1040, height: 680)
         .commands {
-            CommandGroup(replacing: .newItem) {
+            CommandGroup(replacing: .importExport) {
                 Button("添加图片…") {
                     model.pickFiles(forBatch: false)
                 }

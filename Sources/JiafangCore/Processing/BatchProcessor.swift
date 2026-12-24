@@ -57,13 +57,16 @@ public struct BatchProcessor: Sendable {
     /// 顺序处理一批图片；每张图片的状态变化通过 `onUpdate` 回传。
     /// - Parameters:
     ///   - outputDirectory: 为 nil 时输出到各自原图所在目录。
+    ///   - randomBytes: 区间随机模式下为每张图片抽取的最终字节数（键为原图 URL）；nil 时使用系统随机源。
     public func run(
         items: [BatchItem],
         target: TargetSpec,
         outputDirectory: URL?,
+        randomBytes: [URL: UInt64]? = nil,
         onUpdate: @escaping @Sendable (BatchItem) -> Void
     ) async -> BatchSummary {
         var summary = BatchSummary()
+        var systemGenerator = SystemRandomNumberGenerator()
 
         for original in items {
             if Task.isCancelled {
@@ -86,8 +89,29 @@ public struct BatchProcessor: Sendable {
             working.state = .processing(0)
             onUpdate(working)
 
+            let pickedBytes: UInt64?
+            if target.kind == .randomRange {
+                if let provided = randomBytes?[original.info.url.standardizedFileURL] {
+                    pickedBytes = provided
+                } else {
+                    pickedBytes = target.randomTargetBytes(using: &systemGenerator)
+                }
+                guard let pickedBytes, pickedBytes > original.info.fileSize else {
+                    var item = original
+                    item.state = .waitingForTarget(reason: "随机区间下界不大于原图大小，已跳过")
+                    onUpdate(item)
+                    summary.skipped.append(original.info.url.lastPathComponent)
+                    continue
+                }
+            } else {
+                pickedBytes = nil
+            }
+
             do {
-                try engine.validate(info: original.info, target: target)
+                if pickedBytes == nil {
+                    try engine.validate(info: original.info, target: target)
+                }
+                // 随机模式：抽取到的字节数在 fillExact 内部完成同样的合法性校验
             } catch {
                 var item = original
                 let message = (error as? FillError)?.errorDescription ?? error.localizedDescription
@@ -98,16 +122,27 @@ public struct BatchProcessor: Sendable {
             }
 
             do {
-                let result = try engine.fill(
-                    info: original.info,
-                    target: target,
-                    outputURL: outputURL,
-                    progress: { value in
-                        var item = original
-                        item.state = .processing(value)
-                        onUpdate(item)
-                    }
-                )
+                let progressHandler: @Sendable (Double) -> Void = { value in
+                    var item = original
+                    item.state = .processing(value)
+                    onUpdate(item)
+                }
+                let result: FillResult
+                if let pickedBytes {
+                    result = try engine.fillExact(
+                        info: original.info,
+                        targetBytes: pickedBytes,
+                        outputURL: outputURL,
+                        progress: progressHandler
+                    )
+                } else {
+                    result = try engine.fill(
+                        info: original.info,
+                        target: target,
+                        outputURL: outputURL,
+                        progress: progressHandler
+                    )
+                }
                 var finished = original
                 finished.state = .success(result)
                 onUpdate(finished)
