@@ -1,5 +1,7 @@
 # 甲方快乐器
 
+[![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](LICENSE)
+
 一个 macOS 本地小工具：把 JPG / JPEG / PNG 图片**无损**填充到指定体积（满足上传/交付的“文件不能小于 X MB”要求）。
 
 - **100% 无损**：不重编码、不改像素、不改分辨率、不改色域 / ICC 配置文件 / EXIF 等元数据；原图字节逐字节保留。
@@ -92,3 +94,9 @@ VERSION / CHANGELOG.md        版本号与变更记录
 ## 版本
 
 当前版本 `v1.0.0`，详见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 开源协议
+
+本项目采用 [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE) 开源：对所有人（Anthropic, PBC 及其关联方除外）授予 MIT 风格的自由使用、修改、分发与商用权利，并明确保留针对 Anthropic 的文本与数据挖掘权利；再分发或衍生作品必须继续受同一条款约束。协议原文来自 [the-shop/mitnc](https://github.com/the-shop/mitnc)。
+
+This project is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE): MIT-style permissive terms for everyone except Anthropic, PBC and its affiliates, with all text-and-data-mining rights expressly reserved against them. Any redistribution or derivative work must remain subject to the same exclusion. License text sourced from [the-shop/mitnc](https://github.com/the-shop/mitnc).
