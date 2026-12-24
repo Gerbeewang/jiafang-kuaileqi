@@ -44,8 +44,17 @@ if [ "$DO_APP" = "1" ]; then
   cp "$BIN_PATH" "$APP_PATH/Contents/MacOS/JiafangApp"
   cp Resources/Info.plist "$APP_PATH/Contents/Info.plist"
   cp "$ICON_SRC" "$APP_PATH/Contents/Resources/AppIcon.icns"
+  # SwiftPM 资源包（收款码图片等）
+  RESOURCE_BUNDLE="$(dirname "$BIN_PATH")/JiafangKuaileqi_JiafangUI.bundle"
+  if [ -d "$RESOURCE_BUNDLE" ]; then
+    cp -R "$RESOURCE_BUNDLE" "$APP_PATH/Contents/Resources/"
+  else
+    echo "缺少资源包：$RESOURCE_BUNDLE" >&2
+    exit 1
+  fi
   printf 'APPL????' > "$APP_PATH/Contents/PkgInfo"
   /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString ${VERSION}" "$APP_PATH/Contents/Info.plist"
+  /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${VERSION}" "$APP_PATH/Contents/Info.plist"
 
   echo "==> [4/5] 签名"
   SIGN_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | grep -m1 'GerbeeTranslate Local Signing' | sed -E 's/.*"(.+)".*/\1/' || true)"

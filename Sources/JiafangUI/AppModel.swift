@@ -39,16 +39,48 @@ public final class AppModel: ObservableObject {
     private let services: AppServices
     private var isRestoringSettings = false
 
+    // MARK: - 检查更新 / 请作者喝咖啡 状态
+    @Published public var showUpdateSheet = false
+    @Published public var updatePhase: UpdatePhase = .idle
+    @Published public var showCoffee = false
+    @Published public var updateService: any UpdateService
+    private let updatesDirectory: URL?
+    private let installerLauncher: (@MainActor (_ sourceApp: URL, _ destinationApp: URL) throws -> Void)?
+    private var updateTask: Task<Void, Never>?
+    private var didRunLaunchUpdate = false
+
     public init(
         engine: FillEngine = FillEngine(registry: .standard),
         inspector: ImageInspector = ImageInspector(registry: .standard),
         processor: BatchProcessor = BatchProcessor(),
-        services: AppServices? = nil
+        services: AppServices? = nil,
+        updateService: (any UpdateService)? = nil,
+        installerLauncher: (@MainActor (_ sourceApp: URL, _ destinationApp: URL) throws -> Void)? = nil
     ) {
         self.engine = engine
         self.inspector = inspector
         self.processor = processor
         self.services = services ?? SystemAppServices()
+        self.updateService = updateService ?? Updates.shared
+        self.updatesDirectory = nil
+        self.installerLauncher = installerLauncher
+        restoreSettings()
+    }
+
+    /// 测试用初始化：使用独立的 Updates 实例与临时下载目录，不访问真实网络。
+    public init(
+        engine: FillEngine,
+        services: AppServices,
+        updates: Updates,
+        installerLauncher: (@MainActor (_ sourceApp: URL, _ destinationApp: URL) throws -> Void)? = nil
+    ) {
+        self.engine = engine
+        self.inspector = ImageInspector(registry: engine.registry)
+        self.processor = BatchProcessor(engine: engine)
+        self.services = services
+        self.updateService = updates
+        self.updatesDirectory = updates.downloadsDirectory
+        self.installerLauncher = installerLauncher
         restoreSettings()
     }
 
@@ -421,8 +453,226 @@ public final class AppModel: ObservableObject {
         services.presentError(message)
     }
 
+    // MARK: - 检查更新
+
+    /// 当前版本号（供界面显示）。
+    public var currentVersion: AppVersion {
+        AppInfo.version
+    }
+
+    public var currentVersionText: String {
+        "v\(AppInfo.versionString)"
+    }
+
+    /// 手动打开「检查更新」弹窗并立即检查。
+    public func openUpdateSheet() {
+        showUpdateSheet = true
+        checkForUpdates(showUpToDate: true)
+    }
+
+    /// 直接开始检查更新。
+    /// - Parameter showUpToDate: false 时（启动静默检查）只在发现新版本时弹窗，失败不打扰。
+    public func checkForUpdates(showUpToDate: Bool) {
+        updateTask?.cancel()
+        let service = updateService
+        let current = AppInfo.version
+        if showUpToDate || showUpdateSheet {
+            updatePhase = .checking
+        }
+        updateTask = Task { [weak self] in
+            let result = await service.check(current: current)
+            guard let self, !Task.isCancelled else { return }
+            switch result {
+            case .updateAvailable(let current, let release):
+                self.updatePhase = .available(current: current, release: release)
+                self.showUpdateSheet = true
+            case .upToDate(let current, let latest):
+                self.updatePhase = .upToDate(current: current, latest: latest)
+                if showUpToDate {
+                    self.showUpdateSheet = true
+                }
+            case .noRelease(let current):
+                self.updatePhase = .upToDate(current: current, latest: nil)
+                if showUpToDate {
+                    self.showUpdateSheet = true
+                }
+            case .failed(let message):
+                self.updatePhase = .failed(message: message)
+                if showUpToDate {
+                    self.showUpdateSheet = true
+                }
+            }
+        }
+    }
+
+    /// 等当前检查/下载任务结束（测试与启动流程用）。
+    public func waitForUpdateTask() async {
+        await updateTask?.value
+    }
+
+    /// 应用内「立即更新」第一步：后台下载 + 校验 + 挂载，随后重启进入准备安装模式。
+    public func startUpdate() {
+        guard case .available(_, let release) = updatePhase else { return }
+        let service = updateService
+        let current = AppInfo.version
+        updatePhase = .downloading(release: release, progress: 0)
+        let relay = UpdateProgressRelay(model: self)
+        updateTask = Task { [weak self] in
+            do {
+                let result = try await service.prepare(current: current, progress: { fraction in
+                    relay.report(fraction)
+                })
+                guard let self, !Task.isCancelled else { return }
+                self.updatePhase = .readyToRestart(release: result.release)
+            } catch {
+                guard let self, !Task.isCancelled else { return }
+                self.updatePhase = .failed(message: Self.updateErrorMessage(error))
+            }
+        }
+    }
+
+    /// 重启进入准备安装模式（`--update-prepare`）。
+    public func restartToPrepareUpdate() {
+        AppRelauncher.relaunch(arguments: [UpdateLaunchArguments.prepare])
+        NotificationCenter.default.post(name: .jiafangRequestTerminate, object: nil)
+    }
+
+    /// 应用内「立即更新」第二步（在 `--update-prepare` 启动的实例里执行）：
+    /// 检查 → 下载校验挂载 → 启动安装脚本（等本进程退出后替换应用并重开）→ 本进程退出。
+    public func performPrepareAndInstall() {
+        let service = updateService
+        let current = AppInfo.version
+        updatePhase = .checking
+        showUpdateSheet = true
+        updateTask = Task { [weak self] in
+            let result = await service.check(current: current)
+            guard let self, !Task.isCancelled else { return }
+            switch result {
+            case .updateAvailable(_, let release):
+                self.updatePhase = .downloading(release: release, progress: 0)
+                let relay = UpdateProgressRelay(model: self)
+                do {
+                    let prepared = try await service.prepare(current: current, progress: { fraction in
+                        relay.report(fraction)
+                    })
+                    guard !Task.isCancelled else { return }
+                    try self.launchInstaller(sourceApp: prepared.appURL)
+                    self.updatePhase = .installing(release: prepared.release)
+                    NotificationCenter.default.post(name: .jiafangRequestTerminate, object: nil)
+                } catch {
+                    self.updatePhase = .failed(message: Self.updateErrorMessage(error))
+                }
+            case .upToDate(let current, let latest):
+                self.updatePhase = .upToDate(current: current, latest: latest)
+            case .noRelease(let current):
+                self.updatePhase = .upToDate(current: current, latest: nil)
+            case .failed(let message):
+                self.updatePhase = .failed(message: message)
+            }
+        }
+    }
+
+    private func launchInstaller(sourceApp: URL) throws {
+        let destination = Bundle.main.bundleURL.pathExtension.lowercased() == "app"
+            ? Bundle.main.bundleURL
+            : URL(fileURLWithPath: "/Applications/甲方快乐器.app", isDirectory: true)
+        if let installerLauncher {
+            try installerLauncher(sourceApp, destination)
+        } else {
+            try updateService.launchInstaller(appURL: sourceApp, destinationApp: destination)
+        }
+    }
+
+    /// 测试辅助：暴露安装脚本的生成（不真正启动）。
+    public func installScriptForTesting(sourceApp: URL, destinationApp: URL) -> String {
+        Updates.makeInstallScript(
+            sourceApp: sourceApp,
+            destinationApp: destinationApp,
+            parentPID: 999_999_999,
+            detachDevice: nil
+        )
+    }
+
+    /// 处理启动参数：自动检查 / 准备安装 / 安装完成提示。返回 true 表示已进入自动更新流程。
+    @discardableResult
+    public func handleLaunchArguments(_ arguments: [String] = CommandLine.arguments) -> Bool {
+        guard !didRunLaunchUpdate else { return false }
+        didRunLaunchUpdate = true
+
+        if arguments.contains(UpdateLaunchArguments.install) {
+            if let version = UpdateLaunchArguments.updatedVersion(in: arguments) {
+                banner = Banner(style: .success, text: "已更新到 v\(version)，继续快乐吧 🎉")
+            } else {
+                banner = Banner(style: .success, text: "已更新到最新版本 🎉")
+            }
+            return true
+        }
+        if arguments.contains(UpdateLaunchArguments.prepare) {
+            performPrepareAndInstall()
+            return true
+        }
+        if arguments.contains(UpdateLaunchArguments.autoCheck) {
+            checkForUpdates(showUpToDate: false)
+            return true
+        }
+        return false
+    }
+
+    /// 打开「检查更新」里的手动安装：用浏览器打开 Release 页面（GitHub 官方下载）。
+    public func openReleasesPage() {
+        services.open(AppInfo.releasesURL)
+    }
+
+    /// 关闭更新弹窗（下载/安装中不关闭）。
+    public func closeUpdateSheet() {
+        switch updatePhase {
+        case .downloading, .installing, .readyToRestart:
+            return
+        default:
+            showUpdateSheet = false
+        }
+    }
+
+    public func dismissUpdateSheet() {
+        showUpdateSheet = false
+        if case .failed = updatePhase {
+            updatePhase = .idle
+        }
+    }
+
+    // MARK: - 请作者喝咖啡
+
+    public func openCoffee() {
+        showCoffee = true
+    }
+
+    static func updateErrorMessage(_ error: Error) -> String {
+        if let updateError = error as? UpdateError {
+            return updateError.errorDescription ?? "更新失败"
+        }
+        return error.localizedDescription
+    }
+
     public func dismissBanner() {
         banner = nil
+    }
+}
+
+public /// 把后台线程的更新进度安全地转回主线程。
+final class UpdateProgressRelay: @unchecked Sendable {
+    private weak var model: AppModel?
+
+    init(model: AppModel) {
+        self.model = model
+    }
+
+    nonisolated func report(_ fraction: Double) {
+        Task { @MainActor in
+            guard let model = self.model else { return }
+            if case .downloading(let release, _) = model.updatePhase {
+                model.updatePhase = .downloading(release: release, progress: min(1, max(0, fraction)))
+            }
+        }
     }
 }
 

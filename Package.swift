@@ -20,7 +20,8 @@ let package = Package(
         .target(
             name: "JiafangUI",
             dependencies: ["JiafangCore"],
-            path: "Sources/JiafangUI"
+            path: "Sources/JiafangUI",
+            resources: [.process("Resources")]
         ),
         // 入口层：只有应用生命周期与菜单
         .executableTarget(

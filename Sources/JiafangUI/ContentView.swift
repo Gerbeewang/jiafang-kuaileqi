@@ -35,6 +35,14 @@ public struct ContentView: View {
             }
         }
         .frame(minWidth: 940, idealWidth: 1040, minHeight: 620, idealHeight: 680)
+        .sheet(isPresented: $model.showUpdateSheet) {
+            UpdateView()
+                .environmentObject(model)
+        }
+        .sheet(isPresented: $model.showCoffee) {
+            CoffeeView()
+                .environmentObject(model)
+        }
         .alert("提示", isPresented: $model.showError) {
             Button("好") {}
         } message: {
@@ -68,6 +76,23 @@ public struct ContentView: View {
                     .foregroundStyle(.secondary)
             }
             Spacer()
+            HStack(spacing: 8) {
+                Button {
+                    model.openUpdateSheet()
+                } label: {
+                    Label("检查更新", systemImage: "arrow.triangle.2.circlepath")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button {
+                    model.openCoffee()
+                } label: {
+                    Label("请作者喝咖啡", systemImage: "cup.and.saucer.fill")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
             HStack(spacing: 8) {
                 Image(systemName: "lock.shield")
                     .foregroundStyle(.green)
@@ -595,6 +620,11 @@ public struct ContentView: View {
                     .buttonStyle(.bordered)
                 }
                 Spacer()
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(AppInfo.displayName) v\(AppInfo.versionString)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.tertiary)
+                }
                 if model.items.count > 1 {
                     Text("批量模式：每张在原图所在文件夹生成「原文件名_快乐版」")
                         .font(.system(size: 12))

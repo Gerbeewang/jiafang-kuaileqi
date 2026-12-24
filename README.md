@@ -8,6 +8,8 @@
 - **全程本地**：不联网、不上传图片。
 - **默认原地址输出**：输出到原图所在文件夹，命名 `原文件名_快乐版.扩展名`。
 - **支持文件夹导入**：选一个文件夹（或直接拖进来），递归找出里面所有 JPG / JPEG / PNG，一次性处理。
+- **检查更新**：启动时静默检查 GitHub Release，顶栏也有「检查更新」按钮；发现新版本可一键下载（SHA-256 校验）并自动替换重启，也可跳转 GitHub Releases 手动下载。
+- **请作者喝咖啡**：顶栏按钮 / 菜单打开收款码弹窗（微信支付、支付宝），纯自愿支持。
 
 ## 启动方式
 
@@ -26,6 +28,7 @@
 4. 目标小于或等于原图大小时会给出橙色提示并禁止导出（不会截断、不会压缩）。
 5. 点「开始快乐 / 开始批量快乐」导出；默认不覆盖已有文件，勾选“输出文件已存在时覆盖它”才会覆盖。
 6. 导出完成后会做字节级自检（原图字节保留、体积精确达标、填充数据正确、输出仍可正常解析为图片）；任何一项不通过都不会留下半成品。
+7. 顶栏「检查更新」：查看当前版本与最新 Release，可一键更新或到 GitHub 手动下载；「请作者喝咖啡」：扫码支持作者。
 
 ## 填充规则（核心原理）
 
@@ -48,15 +51,19 @@ Sources/
     Format/                    格式处理器协议 + 注册表；JPG、PNG 处理器；填充流
     Processing/                填充引擎、校验器、批量处理器、命名策略、文件夹扫描
     Support/                   CRC-32、字节工具
+    Update/                    版本比较、GitHub Release 检查、DMG 下载校验、安装脚本
   JiafangUI/                   界面层（只依赖核心层）
     AppModel.swift             状态与动作（可脱离真实界面做自动化测试）
     AppServices.swift          系统服务抽象（文件面板、访达、弹窗）
-    ContentView.swift          SwiftUI 界面
+    UpdateSupport.swift        更新服务抽象、阶段状态、启动参数
+    ContentView.swift          SwiftUI 主界面
+    UpdateView.swift           「检查更新」弹窗
+    CoffeeView.swift           「请作者喝咖啡」弹窗（资源：Resources/ 里的微信/支付宝收款码）
   JiafangApp/                  入口层：应用生命周期、菜单、文件关联
   JiafangVerify/               命令行验证工具（给独立脚本做像素级验收用）
 Tests/
-  JiafangCoreTests/            核心单元测试（31 个）
-  JiafangUITests/              界面模型流程测试（13 个）
+  JiafangCoreTests/            核心单元测试（44 个，含更新模块 13 个）
+  JiafangUITests/              界面模型流程测试（26 个，含更新/咖啡 13 个）
 Resources/Info.plist           App 元数据
 Scripts/
   generate_icon.swift          生成「甲」字图标（iconset）
@@ -76,13 +83,14 @@ VERSION / CHANGELOG.md        版本号与变更记录
 
 ## 验证
 
-- 单元测试 / 界面模型测试：`swift test`（共 44 个测试）。
+- 单元测试 / 界面模型测试：`swift test`（共 70 个测试）。
 - 独立验收（不依赖本项目代码）：
   ```bash
   swift run JiafangVerify /path/to/folder 2 --overwrite
   ```
   然后用 Python + Pillow 检查：体积精确、原图字节保留、像素完全一致、ICC/EXIF 一致、PNG 块的 CRC 正确。
 - 打包并安装：`bash Scripts/build_app.sh --install`；只打包 DMG：`bash Scripts/build_app.sh`。
+- 发布新版本（让应用内「检查更新」生效）：更新 `VERSION`、`Resources/Info.plist`、`CHANGELOG.md` → 打包 → 在 GitHub 创建 `vX.Y.Z` Release，上传 `build/甲方快乐器.dmg` 和同名目录的 `SHA256SUMS.txt`（`cd build && shasum -a 256 甲方快乐器.dmg > SHA256SUMS.txt`）。自动更新只认带 `SHA256SUMS.txt` 的 Release。
 
 ## 已知限制
 
@@ -90,10 +98,12 @@ VERSION / CHANGELOG.md        版本号与变更记录
 - 单文件目标上限 4 GB；PNG 新增块负载上限 `UInt32.max` 字节。
 - PNG 至少需要比原图多 13 字节（12 字节块头 + 至少 1 字节负载），否则会给出提示。
 - 应用使用本机自签证书（`GerbeeTranslate Local Signing`）签名，未做 Apple 公证；发给其他电脑首次打开可能需要在「系统设置 → 隐私与安全性」里放行。
+- 检查更新会访问 GitHub 公开的只读 Release 接口（不发送任何图片或本地数据）；「立即更新」需要 Release 同时提供 `.dmg` 与 `SHA256SUMS.txt`，否则只提供浏览器手动下载。
+- 应用内自动更新会替换当前正在运行的应用包（`/Applications/甲方快乐器.app`），不弹系统安装器；更新脚本通过 `/usr/bin/open --args --update-prepare` 重启应用完成安装。
 
 ## 版本
 
-当前版本 `v1.0.0`，详见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 `v1.1.0`，详见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 开源协议
 
